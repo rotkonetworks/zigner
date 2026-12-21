@@ -70,27 +70,42 @@ class ScanViewModel : ViewModel() {
 		ServiceLocator.uniffiInteractor
 	private val seedRepository: SeedRepository by lazy { ServiceLocator.activityScope!!.seedRepository }
 
-	/** Get first available seed phrase for auth signing */
-	suspend fun getFirstSeedPhrase(): String {
-		return when (val result = seedRepository.getAllSeeds()) {
-			is RepoResult.Success -> result.result.values.firstOrNull() ?: ""
+	/**
+	 * The key set the user has open. Seed names are stored sorted, so the
+	 * first name is not that key set when the device holds more than one.
+	 * Zcash PCZT signing used to authorize with that first phrase while the
+	 * home screen showed the open one, and every Zafu request then failed
+	 * as the wrong wallet.
+	 */
+	private suspend fun openSeedName(names: Array<String>): String? {
+		val preferred = ServiceLocator.preferencesRepository.getLastSelectedSeed()
+		return net.rotko.zigner.domain.selectOpenSeedName(names, preferred)
+	}
+
+	/**
+	 * Phrase for one named key set, and only that key set. Auth runs here, at
+	 * Approve & Sign. Decrypts a single seed: [SeedRepository.getAllSeeds]
+	 * would decrypt every key set on the device into heap memory just to use
+	 * one. Fails closed (empty) when [seedName] is blank, no longer stored,
+	 * or auth fails; never falls back to another key set.
+	 */
+	suspend fun getSeedPhraseFor(seedName: String): String {
+		if (seedName.isBlank() || !seedRepository.getLastKnownSeedNames().contains(seedName)) return ""
+		return when (val result = seedRepository.getSeedPhraseForceAuth(seedName)) {
+			is RepoResult.Success -> result.result
 			is RepoResult.Failure -> ""
 		}
 	}
 
-	/** Get first available seed name (NOT phrase) for display before signing.
-	 *  Map iteration is unspecified on multi-seed devices; showing the chosen
-	 *  name on-screen makes "which key is about to sign" visible to the user.
+	/** Phrase for the open key set, for callers that show no key-set review label. */
+	suspend fun getFirstSeedPhrase(): String = getSeedPhraseFor(getFirstSeedName())
+
+	/** Name of the key set [getFirstSeedPhrase] will sign with.
+	 *  Display-only: the name is not a secret. Read it from the cached
+	 *  non-auth source so review does not prompt; auth runs at Approve & Sign.
 	 */
 	suspend fun getFirstSeedName(): String {
-		// Display-only: the seed NAME is not a secret (already shown without auth
-		// on the key list, e.g. KeySetDetailsViewModel). Read it from the cached
-		// non-auth source so the summarize/review step does NOT trigger a PIN /
-		// biometric prompt - auth must fire exactly once, at Approve & Sign.
-		// lastKnownSeedNames is populated at unlock (ResetUseCase.totalRefreshDbExist
-		// -> getSeedNames) and stays sorted, matching the seed getFirstSeedPhrase
-		// selects (getAllSeeds().values.firstOrNull() over the same sorted order).
-		return seedRepository.getLastKnownSeedNames().firstOrNull() ?: ""
+		return openSeedName(seedRepository.getLastKnownSeedNames()) ?: ""
 	}
 	private val importKeysRepository: ImportDerivedKeysRepository by lazy {
 		ImportDerivedKeysRepository(seedRepository)
@@ -816,28 +831,27 @@ class ScanViewModel : ViewModel() {
 	}
 
 	/**
-	 * Get the first available seed phrase, or show error and return null.
+	 * Phrase for the open key set. The stored names are sorted, so the
+	 * first phrase is a different key set when the device holds more than one.
+	 * Decrypts only that key set.
 	 */
 	private suspend fun getSeedPhrase(): String? {
-		return when (val seeds = seedRepository.getAllSeeds()) {
-			is RepoResult.Failure -> {
-				Timber.e(TAG, "Failed to get seeds: ${seeds.error}")
-				transactionError.value = LocalErrorSheetModel(
+		val name = getFirstSeedName()
+		val phrase = getSeedPhraseFor(name)
+		if (phrase.isEmpty()) {
+			transactionError.value = if (name.isEmpty()) {
+				LocalErrorSheetModel(
+					title = "No seed found",
+					subtitle = "No seed phrase available for signing"
+				)
+			} else {
+				LocalErrorSheetModel(
 					title = "Signing error",
 					subtitle = "Could not access seed phrases"
 				)
-				null
 			}
-			is RepoResult.Success -> {
-				val phrase = seeds.result.values.firstOrNull()
-				if (phrase == null) {
-					transactionError.value = LocalErrorSheetModel(
-						title = "No seed found",
-						subtitle = "No seed phrase available for signing"
-					)
-				}
-				phrase
-			}
+			return null
 		}
+		return phrase
 	}
 }
