@@ -644,4 +644,153 @@ mod tests {
             .input_script()
             .is_some());
     }
+
+    #[test]
+    fn v3_pq_to_pq_cold_storage_summarize_and_sign_increments_counter() {
+        use core::convert::Infallible;
+        use zcash_address::unified::{pq_lookup, PqReceiver, PqScheme};
+        use zcash_primitives::transaction::builder::{BuildConfig, Builder, BundlePadding};
+        use zcash_primitives::transaction::fees::{zip317, FeeRule};
+        use zcash_primitives::transaction::v7::PqTxOut;
+        use zcash_primitives::transaction::TxVersion;
+        use zcash_protocol::consensus::BlockHeight;
+        use zcash_protocol::value::Zatoshis;
+        use zcash_transparent::bundle::OutPoint;
+        use zcash_transparent::pq::{single_key, ParameterSet};
+
+        let seed = db_handling::zcash::bip39_seed(TEST_MNEMONIC).unwrap();
+        let pk = bonsai_pq::public_key(seed.as_bytes(), 0).unwrap();
+        let own_commit = single_key::commitment(ParameterSet::Bonsai, &pk).unwrap();
+        let dest_commit = [0x42u8; 32];
+        let dest_addr = pq_lookup::encode(
+            NetworkType::Test,
+            PqReceiver::new(PqScheme::Bonsai, dest_commit),
+        );
+        let own_addr = pq_lookup::encode(
+            NetworkType::Test,
+            PqReceiver::new(PqScheme::Bonsai, own_commit),
+        );
+
+        let params = nu8_local_network(false);
+        let mut builder = Builder::new(
+            params,
+            BlockHeight::from_u32(12),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: None,
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        )
+        .with_expiry_height(BlockHeight::from_u32(52));
+        builder
+            .propose_version::<Infallible>(TxVersion::V7)
+            .unwrap();
+        builder
+            .add_transparent_pq_input_external::<Infallible>(
+                &pk,
+                OutPoint::new([0xbb; 32], 1),
+                PqTxOut::new(
+                    Zatoshis::const_from_u64(1_000_000),
+                    ParameterSet::Bonsai,
+                    own_commit,
+                ),
+            )
+            .unwrap();
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &dest_commit,
+                Zatoshis::const_from_u64(300_000),
+            )
+            .unwrap();
+        let rule = zip317::FeeRule::standard();
+        let expected_fee = rule
+            .fee_required_with_pq(
+                &params,
+                BlockHeight::from_u32(12),
+                [],
+                [zcash_primitives::transaction::pq::pq_input_size(
+                    3 + zcash_transparent::pq::bonsai::SIGNATURE_BYTES
+                        + 1
+                        + (zcash_transparent::pq::bonsai::PUBLIC_KEY_BYTES + 2),
+                )],
+                [PqTxOut::SERIALIZED_SIZE, PqTxOut::SERIALIZED_SIZE],
+                0,
+                0,
+                0,
+                0,
+            )
+            .unwrap()
+            .into_u64();
+        builder
+            .add_transparent_pq_output::<Infallible>(
+                ParameterSet::Bonsai,
+                &own_commit,
+                Zatoshis::const_from_u64(1_000_000 - 300_000 - expected_fee),
+            )
+            .unwrap();
+
+        let built = builder
+            .build_for_pczt(rand010::rand_core::UnwrapErr(rand010::rngs::SysRng), &rule)
+            .unwrap();
+        let mut pczt =
+            pczt::v3::Pczt::from_parts(built.pczt_parts, BlockHeight::from_u32(12)).unwrap();
+        pczt.finalize_io().unwrap();
+        let raw_pczt = pczt.serialize();
+
+        let mut full_req = vec![PRELUDE, CRYPTO_ZCASH, TX_SINGLE_FULL];
+        full_req.extend_from_slice(&raw_pczt);
+
+        let summaries = crate::module_summarize_request(&[], &full_req).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].orchard_actions, 0);
+        assert_eq!(summaries[0].ironwood_actions, 0);
+        assert_eq!(summaries[0].transparent_inputs, 1);
+        assert_eq!(summaries[0].fee_zat, Some(expected_fee));
+        assert!(summaries[0]
+            .output_lines
+            .iter()
+            .any(|l| l == &format!("pq-transparent:{dest_addr}=300000")));
+        assert!(summaries[0].output_lines.iter().any(|l| {
+            l == &format!(
+                "pq-transparent:{own_addr}={}",
+                1_000_000 - 300_000 - expected_fee
+            )
+        }));
+
+        let dir = std::env::temp_dir().join(format!(
+            "zigner-v7-pq-to-pq-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir_str = dir.to_string_lossy().to_string();
+        let signed =
+            crate::module_sign_request_with_counter(&[], &full_req, TEST_MNEMONIC, 0, &dir_str)
+                .unwrap();
+        assert!(!signed.mainnet);
+        let key_dir = dir.join(hex::encode(&pk[..16]));
+        assert_eq!(bonsai_pq::read_count(&key_dir).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let len = u32::from_le_bytes([
+            signed.response[35],
+            signed.response[36],
+            signed.response[37],
+            signed.response[38],
+        ]) as usize;
+        let signed_bytes = &signed.response[39..39 + len];
+        let retained = pczt::v3::Pczt::parse_on_device(&raw_pczt, NetworkType::Test).unwrap();
+        let signed_pczt = pczt::v3::Pczt::parse_on_device(signed_bytes, NetworkType::Test).unwrap();
+        let combined = retained.combine(signed_pczt).unwrap();
+        let finalized = combined.finalize().unwrap();
+        assert_eq!(finalized.pq_transparent().inputs().len(), 1);
+        assert_eq!(finalized.pq_transparent().outputs().len(), 2);
+        assert!(finalized.pq_transparent().inputs()[0]
+            .input_script()
+            .is_some());
+    }
 }

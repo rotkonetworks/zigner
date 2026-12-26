@@ -42,6 +42,7 @@ import net.rotko.zigner.components.base.ScreenHeaderClose
 import net.rotko.zigner.components.base.SecondaryButtonWide
 import net.rotko.zigner.domain.Callback
 import net.rotko.zigner.ui.theme.*
+import net.rotko.zigner.ui.theme.warn
 import timber.log.Timber
 
 @Composable
@@ -264,9 +265,24 @@ private fun FrostWalletListContent(
 			.statusBarsPadding(),
 	) {
 		ScreenHeaderClose(
-			title = "Multisig wallets",
+			title = "Multisig wallets (deprecated)",
 			onClose = onBack,
 		)
+
+		Box(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(horizontal = 24.dp, vertical = 8.dp)
+				.border(1.dp, MaterialTheme.colors.warn, RectangleShape)
+				.background(MaterialTheme.colors.warn.copy(alpha = 0.1f))
+				.padding(12.dp),
+		) {
+			Text(
+				text = "FROST is deprecated — migrate-out only. Funds in Ironwood / FROST face risk during the PQ upgrade; move funds to a PQ transparent (tu1...) cold-storage address.",
+				style = SignerTypeface.CaptionM,
+				color = MaterialTheme.colors.warn,
+			)
+		}
 
 		if (error != null) {
 			Text(

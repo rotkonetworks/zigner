@@ -51,87 +51,29 @@ fun FrostDkgScreen(
 	modifier: Modifier = Modifier,
 ) {
 	val scope = rememberCoroutineScope()
-	var state by remember { mutableStateOf(DkgState.COMPUTING) }
-	var errorMsg by remember { mutableStateOf("") }
+	var state by remember { mutableStateOf(DkgState.ERROR) }
+	var errorMsg by remember {
+		mutableStateOf(
+			"Creating new FROST multisig wallets is disabled due to post-quantum security risks during the Ironwood PQ upgrade. Use NU8 PQ transparent (tu1...) cold storage instead. Existing FROST wallets remain supported for signing and migrating funds out."
+		)
+	}
 	var qrData by remember { mutableStateOf("") }
 	var walletId by remember { mutableStateOf("") }
 
+	// FROST DKG creation is deprecated — migrate-out only.
 	LaunchedEffect(Unit) {
-		Timber.d("[FROST] FrostDkgScreen round=$round t=$minSigners n=$maxSigners label='$label' mainnet=$mainnet")
-		scope.launch {
-			try {
-				when (round) {
-					1 -> {
-						val result = withContext(Dispatchers.Default) { frostDkgPart1(maxSigners, minSigners) }
-						val json = org.json.JSONObject(result)
-						onSecretUpdated(json.getString("secret"))
-						qrData = json.getString("broadcast")
-						state = DkgState.DISPLAY_QR
-					}
-					2 -> {
-						val result = withContext(Dispatchers.Default) { frostDkgPart2(previousSecret, broadcastsJson) }
-						val json = org.json.JSONObject(result)
-						onSecretUpdated(json.getString("secret"))
-						qrData = json.getJSONArray("peer_packages").toString()
-						state = DkgState.DISPLAY_QR
-					}
-					3 -> {
-						val result = withContext(Dispatchers.Default) {
-							frostDkgPart3(previousSecret, round1BroadcastsJson, round2PackagesJson)
-						}
-						val json = org.json.JSONObject(result)
-						val pkg = json.getString("public_key_package")
-
-						// derive UFVK + unified address from pkg + sk so this wallet record
-						// has everything zafu needs to re-add as airgap multisig later.
-						// sk is host-broadcast and identical for every participant; derivation
-						// is deterministic so values match what zafu computes during FVK echo.
-						var ufvk = ""
-						var addr = ""
-						if (skHex.isNotEmpty()) {
-							runCatching {
-								val meta = withContext(Dispatchers.Default) {
-									frostDeriveMetadata(pkg, skHex, mainnet, 0u)
-								}
-								val mjson = org.json.JSONObject(meta)
-								ufvk = mjson.optString("orchard_fvk_uview", "")
-								addr = mjson.optString("address", "")
-							}.onFailure {
-								Timber.e(it, "[FROST] dkg3 derive_metadata failed — wallet stored without UFVK/address")
-							}
-						}
-
-						// The share is sealed under a seed, so storing it asks for
-						// the unlock. Cancelling leaves no share on this device.
-						val seeds = FrostSeeds.unlockAll()
-							?: throw IllegalStateException("Unlock cancelled - this device's FROST share was not stored")
-						val wid = withContext(Dispatchers.Default) {
-							frostStoreWallet(
-								json.getString("key_package"), pkg, json.getString("ephemeral_seed"),
-								label, minSigners, maxSigners, mainnet,
-								ufvk, addr, relayUrl, seeds,
-							)
-						}
-						walletId = wid
-						onSecretUpdated("")
-						// r3 ack now carries the metadata zafu would otherwise compute itself,
-						// so zafu can persist the wallet immediately without a r4-meta round-trip.
-						qrData = org.json.JSONObject().apply {
-							put("frost", "r3")
-							put("public_key_package", pkg)
-							put("wallet_id", wid)
-							if (ufvk.isNotEmpty()) put("orchard_fvk_uview", ufvk)
-							if (addr.isNotEmpty()) put("address", addr)
-							if (relayUrl.isNotEmpty()) put("relay_url", relayUrl)
-						}.toString()
-						state = DkgState.DISPLAY_QR
-					}
-				}
-			} catch (e: Exception) {
-				Timber.e(e, "[FROST] DKG round $round failed")
-				errorMsg = e.message ?: "DKG round $round failed"
-				state = DkgState.ERROR
-			}
+		Timber.w("[FROST] FrostDkgScreen blocked: FROST wallet creation is deprecated (use PQ transparent tu1... cold storage)")
+		val _unusedUnused = scope
+		val _unusedRound = round
+		val _unusedBcast = broadcastsJson
+		val _unusedR1 = round1BroadcastsJson
+		val _unusedR2 = round2PackagesJson
+		val _unusedPrev = previousSecret
+		val _unusedSk = skHex
+		val _unusedRelay = relayUrl
+		if (false) {
+			onSecretUpdated("")
+			onScanNext()
 		}
 	}
 
@@ -224,14 +166,14 @@ fun FrostDkgScreen(
 			DkgState.ERROR -> {
 				Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
 					Column(horizontalAlignment = Alignment.CenterHorizontally) {
-						Text("DKG failed", style = SignerTypeface.TitleS, color = MaterialTheme.colors.red500)
+						Text("FROST Wallet Creation Deprecated", style = SignerTypeface.TitleS, color = MaterialTheme.colors.warn)
 						Spacer(modifier = Modifier.height(8.dp))
 						Text(errorMsg, style = SignerTypeface.BodyL, color = MaterialTheme.colors.textSecondary)
 					}
 				}
 				SignerDivider()
 				Spacer(modifier = Modifier.height(16.dp))
-				SecondaryButtonWide(label = "Dismiss", onClicked = onDone)
+				PrimaryButtonWide(label = "Done", onClicked = onDone)
 			}
 		}
 	}

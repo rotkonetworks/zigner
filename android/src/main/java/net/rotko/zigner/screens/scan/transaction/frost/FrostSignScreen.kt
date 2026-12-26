@@ -159,6 +159,11 @@ fun FrostSignScreen(
 					modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
 					verticalArrangement = Arrangement.spacedBy(12.dp),
 				) {
+					OutputCard(
+						title = "FROST deprecated — migrate-out only",
+						body = "Funds in Ironwood / FROST face risk during the PQ upgrade; move funds to a PQ transparent (tu1...) cold-storage address.",
+						danger = true,
+					)
 					VerdictBanner(v)
 					// The outputs the device DERIVED from the PCZT — this is what
 					// you're actually authorizing, independent of the host's claim.

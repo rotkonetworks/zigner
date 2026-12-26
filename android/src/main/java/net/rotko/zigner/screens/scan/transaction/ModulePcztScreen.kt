@@ -427,6 +427,22 @@ private fun ModulePcztSummaryCard(
 			.padding(16.dp),
 		verticalArrangement = Arrangement.spacedBy(6.dp),
 	) {
+		val hasPqOutput = summary.outputLines.any { it.startsWith("pq-transparent:") }
+		val hasIronwoodOutput = summary.outputLines.any { it.startsWith("ironwood:") }
+		if (hasPqOutput || (summary.transparentInputs > 0u && summary.ironwoodActions == 0u)) {
+			Text(
+				text = "PQ TRANSPARENT COLD STORAGE (NU8 BONSAI)",
+				style = SignerTypeface.LabelM,
+				color = MaterialTheme.colors.accentGreen,
+			)
+		}
+		if (hasIronwoodOutput) {
+			Text(
+				text = "Ironwood PQ upgrade risk: funds left in Ironwood may be at risk during the post-quantum upgrade. Prefer PQ transparent (tu1...) cold storage.",
+				style = SignerTypeface.CaptionM,
+				color = MaterialTheme.colors.warn,
+			)
+		}
 		if (total > 1) {
 			Text(
 				text = "Message ${index + 1} of $total",
