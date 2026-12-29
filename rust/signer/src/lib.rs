@@ -5950,6 +5950,9 @@ mod tests {
 /// `rust/pczt_signing`.
 #[cfg(test)]
 mod zcash_pczt_tests {
+    mod pczt_fixtures;
+    use pczt_fixtures::TestPcztBuilder;
+
     use super::{inspect_zcash_pczt, sign_zcash_pczt};
     use pczt::roles::{creator::Creator, io_finalizer::IoFinalizer};
     use pczt::Pczt;
@@ -7582,5 +7585,118 @@ mod zcash_pczt_tests {
     #[test]
     fn frost_verify_binds_an_nu8_spend() {
         assert_frost_verifies(params_nu8(), "NU8");
+    }
+
+    fn compact_request(raw: &[u8]) -> Vec<u8> {
+        let mut request = vec![0x53, 0x04, 0x05];
+        request.extend_from_slice(raw);
+        request
+    }
+
+    fn contribution_count(response: &[u8]) -> usize {
+        assert_eq!(response[2], 0x07, "compact single response");
+        let ver_len = response[3] as usize;
+        let at = 4 + ver_len;
+        u16::from_le_bytes([response[at], response[at + 1]]) as usize
+    }
+
+    #[test]
+    fn zafu_orchard_send_signs_for_the_owning_pocket() {
+        for account in [0u32, 1, 3, 9] {
+            let pczt = TestPcztBuilder::orchard_send(account);
+            let signed = sign_zcash_pczt(MNEMONIC, 0, pczt.clone())
+                .unwrap_or_else(|e| panic!("orchard send account {} refused: {:?}", account, e));
+            assert_ne!(signed, pczt, "orchard send account {} unchanged", account);
+            assert!(
+                sign_zcash_pczt(OTHER_MNEMONIC, 0, pczt).is_err(),
+                "a different phrase must not sign orchard send account {}",
+                account
+            );
+        }
+    }
+
+    /// Public test mnemonic that does not own [MNEMONIC]'s notes.
+    const OTHER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon \
+                                  abandon abandon abandon abandon about";
+
+    #[test]
+    fn zafu_compact_send_and_near_deposit_sign_for_the_owning_pocket() {
+        const MODULE: &[u8] =
+            include_bytes!("../../../android/src/main/assets/modules/module0.wasm");
+        for account in [0u32, 1, 3, 9] {
+            let send = compact_request(&TestPcztBuilder::shielded_send(account));
+            let signed = super::module_sign_request(MODULE, &send, MNEMONIC, 0)
+                .unwrap_or_else(|e| panic!("simple send account {} refused: {:?}", account, e));
+            assert!(
+                signed.mainnet,
+                "simple send account {} must be mainnet",
+                account
+            );
+            assert!(
+                contribution_count(&signed.response) >= 1,
+                "simple send account {} authorized nothing",
+                account
+            );
+
+            for notes in [1u8, 2] {
+                for p2sh in [false, true] {
+                    let raw = TestPcztBuilder::near_deposit(account, notes, p2sh);
+                    let request = compact_request(&raw);
+                    let signed = super::module_sign_request(MODULE, &request, MNEMONIC, 0)
+                        .unwrap_or_else(|e| {
+                            panic!(
+                                "near deposit account {} notes {} p2sh {} refused: {:?}",
+                                account, notes, p2sh, e
+                            )
+                        });
+                    assert!(
+                        signed.mainnet,
+                        "near deposit account {} must be mainnet",
+                        account
+                    );
+                    assert!(
+                        contribution_count(&signed.response) >= notes as usize,
+                        "near deposit account {} notes {} p2sh {} authorized {} of {} spends",
+                        account,
+                        notes,
+                        p2sh,
+                        contribution_count(&signed.response),
+                        notes
+                    );
+                }
+            }
+        }
+
+        let send = compact_request(&TestPcztBuilder::shielded_send(0));
+        let refused = match super::module_sign_request(MODULE, &send, OTHER_MNEMONIC, 0) {
+            Ok(_) => panic!("a different phrase must not authorize the send"),
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(
+            refused.contains("authorized no action"),
+            "wrong phrase on a send must be the empty-authorization refusal, got {}",
+            refused
+        );
+        let deposit = compact_request(&TestPcztBuilder::near_deposit(0, 1, false));
+        let refused = match super::module_sign_request(MODULE, &deposit, OTHER_MNEMONIC, 0) {
+            Ok(_) => panic!("a different phrase must not authorize the deposit"),
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(
+            refused.contains("authorized no action"),
+            "wrong phrase on a deposit must be the empty-authorization refusal, got {}",
+            refused
+        );
+        // The reported failure: two Ironwood notes and a transparent P2SH deposit.
+        let swap = compact_request(&TestPcztBuilder::near_deposit(0, 2, true));
+        let refused = match super::module_sign_request(MODULE, &swap, OTHER_MNEMONIC, 0) {
+            Ok(_) => panic!("a different phrase must not authorize the two-note deposit"),
+            Err(e) => format!("{e:?}"),
+        };
+        assert!(
+            refused.contains("authorized no action"),
+            "wrong phrase on a two-note deposit must be the empty-authorization refusal, got {}",
+            refused
+        );
     }
 }
